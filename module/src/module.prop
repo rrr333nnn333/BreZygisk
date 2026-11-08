@@ -1,5 +1,5 @@
 id=${moduleId}
-name=${moduleName}
+name=${moduleName} - Black ReZygisk
 version=${versionName}
 versionCode=${versionCode}
 author=rrr333nnn333 & The PerformanC Organization
