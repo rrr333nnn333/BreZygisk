@@ -86,13 +86,12 @@ bool rezygiskd_zygote_injected() {
   return true;
 }
 
-uint32_t rezygiskd_get_process_flags(uid_t uid, const char *const process) {
+uint32_t rezygiskd_get_process_flags(uid_t uid) {
   int fd = rezygiskd_connect(1);
   if (fd == -1) return 0;
 
   safe_write(write_uint8_t(fd, (uint8_t)GetProcessFlags), "GetProcessFlags action", return 0);
   safe_write(write_uint32_t(fd, (uint32_t)uid), "uid", return 0);
-  safe_write(write_string(fd, process), "process name", return 0);
 
   uint32_t res = 0;
   safe_read(read_uint32_t(fd, &res), "process flags", return 0);
@@ -117,10 +116,7 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
   uint32_t flags = 0;
   safe_read(read_uint32_t(fd, &flags), "info flags", return);
 
-  if (flags & (1 << 28)) info->root_impl = ROOT_IMPL_APATCH;
-  else if (flags & (1 << 29)) info->root_impl = ROOT_IMPL_KERNELSU;
-  else if (flags & (1 << 30)) info->root_impl = ROOT_IMPL_MAGISK;
-  else info->root_impl = ROOT_IMPL_NONE;
+  if (flags & (1 << 29)) info->root_impl = ROOT_IMPL_KERNELSU;
 
   safe_read(read_uint32_t(fd, (uint32_t *)&info->pid), "pid", return);
 
