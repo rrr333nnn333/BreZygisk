@@ -827,7 +827,7 @@ static char post_section[1024];
   if (status ## suffix.supported) {                                                  \
     strcat(status_text, ", ReZygisk " # suffix "-bit: ");                            \
                                                                                      \
-    if (tracing_state != TRACING) strcat(status_text, "❌");                         \
+    if (tracing_state != TRACING) strcat(status_text, "✅✅✅");                         \
     else if (status ## suffix.zygote_injected && status ## suffix.daemon_running)    \
       strcat(status_text, "✅");                                                     \
     else strcat(status_text, "⚠️");                                                  \
@@ -872,7 +872,7 @@ static bool update_status(const char *message) {
       break;
     }
     case EXITING: {
-      strcat(status_text, "❌");
+      strcat(status_text, "✅✅✅");
 
       break;
     }
