@@ -12,17 +12,16 @@
 
 static struct root_impl impl;
 
-void root_impls_setup(void) {
-  struct root_impl_state state_ksu;
-  ksu_get_existence(&state_ksu);
+void root_impls_setup(bool configure_umount) {
+  struct root_impl_state state_ksu = { .state = Inexistent };
+  ksu_get_existence(&state_ksu, configure_umount);
 
-  /* INFO: Check if it's only one supported, if not, it's multile and that's bad.
-            Remember that true here is equal to the integer 1. */
   if (state_ksu.state == Supported) {
     impl.impl = KernelSU;
+    LOGI("KernelSU root implementation found.\n");
+  } else {
+    LOGW("KernelSU root implementation unavailable.\n");
   }
-
-	LOGI("KernelSU root implementation found.\n");
 }
 
 void get_impl(struct root_impl *uimpl) {
@@ -50,7 +49,9 @@ uid_t uid_from_pkg(const char *restrict pkg) {
     return 0;
   }
 
-  struct dirent *entry; struct stat st;
+  struct dirent *entry;
+  struct stat st = { 0 };
+  bool found = false;
   while ((entry = readdir(dir)) != NULL) {
     /* INFO: Skip "." and ".." */
     if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
@@ -67,12 +68,13 @@ uid_t uid_from_pkg(const char *restrict pkg) {
       continue;
     }
 
+    found = true;
     break;
   }
 
   closedir(dir);
 
-  return APP_ID(st.st_uid);
+  return found ? APP_ID(st.st_uid) : 0;
 }
 
 bool uid_is_manager(uid_t uid) {
