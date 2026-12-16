@@ -18,12 +18,14 @@ else
   CPU_ABIS=$CPU_ABIS_PROP1
 fi
 
-if [[ "$CPU_ABIS" == *"arm64-v8a"* || "$CPU_ABIS" == *"x86_64"* ]]; then
-  ./bin/zygisk-ptrace64 ctl exit
-else
-  # INFO: Device is 32-bit only
-
-  ./bin/zygisk-ptrace32 ctl exit
-fi
+case ",$CPU_ABIS," in
+  *,arm64-v8a,*|*,x86_64,*)
+    ./bin/zygisk-ptrace64 ctl exit
+    ;;
+  *)
+    # INFO: Device is 32-bit only
+    ./bin/zygisk-ptrace32 ctl exit
+    ;;
+esac
 
 exit 0
