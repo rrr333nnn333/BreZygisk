@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <string.h>
 
 #include <linux/un.h>
@@ -57,29 +58,29 @@ static int rezygiskd_connect(uint8_t retry) {
 }
 
 /* TODO: We should unify all of those */
-#define safe_write(fn, name, ret_type)             \
-  if (fn == -1) {                                  \
-    LOGE("Failed to write " name " to ReZygiskd"); \
-                                                   \
-    close(fd);                                     \
-                                                   \
-    ret_type;                                      \
-  }
-
-#define safe_read(fn, name, ret_type)               \
-  if (fn == -1) {                                   \
-    LOGE("Failed to read " name " from ReZygiskd"); \
+#define safe_write(fn, expected, name, ret_type)    \
+  if ((fn) != (ssize_t)(expected)) {                \
+    LOGE("Failed to write " name " to ReZygiskd");  \
                                                     \
     close(fd);                                      \
                                                     \
     ret_type;                                       \
   }
 
+#define safe_read(fn, expected, name, ret_type)      \
+  if ((fn) != (ssize_t)(expected)) {                 \
+    LOGE("Failed to read " name " from ReZygiskd");  \
+                                                     \
+    close(fd);                                       \
+                                                     \
+    ret_type;                                        \
+  }
+
 bool rezygiskd_zygote_injected() {
   int fd = rezygiskd_connect(5);
   if (fd == -1) return false;
 
-  safe_write(write_uint8_t(fd, (uint8_t)ZygoteInjected), "ZygoteInjected action", return false);
+  safe_write(write_uint8_t(fd, (uint8_t)ZygoteInjected), sizeof(uint8_t), "ZygoteInjected action", return false);
 
   close(fd);
 
@@ -90,11 +91,11 @@ uint32_t rezygiskd_get_process_flags(uid_t uid) {
   int fd = rezygiskd_connect(1);
   if (fd == -1) return 0;
 
-  safe_write(write_uint8_t(fd, (uint8_t)GetProcessFlags), "GetProcessFlags action", return 0);
-  safe_write(write_uint32_t(fd, (uint32_t)uid), "uid", return 0);
+  safe_write(write_uint8_t(fd, (uint8_t)GetProcessFlags), sizeof(uint8_t), "GetProcessFlags action", return 0);
+  safe_write(write_uint32_t(fd, (uint32_t)uid), sizeof(uint32_t), "uid", return 0);
 
   uint32_t res = 0;
-  safe_read(read_uint32_t(fd, &res), "process flags", return 0);
+  safe_read(read_uint32_t(fd, &res), sizeof(res), "process flags", return 0);
 
   close(fd);
 
@@ -102,6 +103,8 @@ uint32_t rezygiskd_get_process_flags(uid_t uid) {
 }
 
 void rezygiskd_get_info(struct rezygisk_info *info) {
+  memset(info, 0, sizeof(*info));
+
   int fd = rezygiskd_connect(1);
   if (fd == -1) {
     info->running = false;
@@ -109,19 +112,20 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
     return;
   }
 
-  info->running = true;
-
-  safe_write(write_uint8_t(fd, (uint8_t)GetInfo), "GetInfo action", return);
+  safe_write(write_uint8_t(fd, (uint8_t)GetInfo), sizeof(uint8_t), "GetInfo action", return);
 
   uint32_t flags = 0;
-  safe_read(read_uint32_t(fd, &flags), "info flags", return);
+  safe_read(read_uint32_t(fd, &flags), sizeof(flags), "info flags", return);
 
-  if (flags & (1 << 29)) info->root_impl = ROOT_IMPL_KERNELSU;
+  if (flags & (1u << 29)) info->root_impl = ROOT_IMPL_KERNELSU;
 
-  safe_read(read_uint32_t(fd, (uint32_t *)&info->pid), "pid", return);
+  safe_read(read_uint32_t(fd, (uint32_t *)&info->pid), sizeof(uint32_t), "pid", return);
 
-  safe_read(read_size_t(fd, &info->modules.modules_count), "modules count", return);
-  if (info->modules.modules_count == 0) {
+  size_t modules_count = 0;
+  safe_read(read_size_t(fd, &modules_count), sizeof(modules_count), "modules count", return);
+  info->running = true;
+
+  if (modules_count == 0) {
     info->modules.modules = NULL;
 
     close(fd);
@@ -129,16 +133,22 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
     return;
   }
 
-  info->modules.modules = (char **)malloc(sizeof(char *) * info->modules.modules_count);
+  if (modules_count > SIZE_MAX / sizeof(char *)) {
+    LOGE("Invalid modules count: %zu", modules_count);
+    close(fd);
+
+    return;
+  }
+
+  info->modules.modules = (char **)calloc(modules_count, sizeof(char *));
   if (!info->modules.modules) {
     PLOGE("allocating modules name memory");
-
-    info->modules.modules_count = 0;
 
     close(fd);
 
     return;
   }
+  info->modules.modules_count = modules_count;
 
   for (size_t i = 0; i < info->modules.modules_count; i++) {
     char *module_name = read_string(fd);
@@ -149,9 +159,13 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
     }
 
     char module_path[PATH_MAX];
-    snprintf(module_path, sizeof(module_path), "/data/adb/modules/%s/module.prop", module_name);
-
+    int pn = snprintf(module_path, sizeof(module_path), "/data/adb/modules/%s/module.prop", module_name);
     free(module_name);
+    if (pn < 0 || (size_t)pn >= sizeof(module_path)) {
+      LOGE("module.prop path too long");
+
+      goto info_cleanup;
+    }
 
     FILE *module_prop = fopen(module_path, "r");
     if (!module_prop) {
@@ -160,14 +174,13 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
       goto info_cleanup;
     }
 
-    info->modules.modules[i] = NULL;
-
     char line[1024];
     while (fgets(line, sizeof(line), module_prop) != NULL) {
-      if (strncmp(line, "name=", strlen("name=")) != 0) continue;
+      if (strncmp(line, "name=", sizeof("name=") - 1) != 0) continue;
 
-      size_t name_len = strlen(line + strlen("name="));
-      if (name_len == 0 || line[name_len + strlen("name=") - 1] != '\n') {
+      const char *val = line + (sizeof("name=") - 1);
+      size_t name_len = strcspn(val, "\r\n");
+      if (name_len == 0) {
         LOGE("Invalid module name in %s", module_path);
 
         fclose(module_prop);
@@ -175,7 +188,7 @@ void rezygiskd_get_info(struct rezygisk_info *info) {
         goto info_cleanup;
       }
 
-      info->modules.modules[i] = strndup(line + strlen("name="), name_len - 1);
+      info->modules.modules[i] = strndup(val, name_len);
       if (info->modules.modules[i] == NULL) {
         PLOGE("allocate memory for module name from %s", module_path);
 
@@ -220,15 +233,31 @@ void free_rezygisk_info(struct rezygisk_info *info) {
 }
 
 bool rezygiskd_read_modules(struct zygisk_modules *modules) {
+  modules->modules = NULL;
+  modules->modules_count = 0;
+
   int fd = rezygiskd_connect(1);
   if (fd == -1) return false;
 
-  safe_write(write_uint8_t(fd, (uint8_t)ReadModules), "ReadModules action", return false);
+  safe_write(write_uint8_t(fd, (uint8_t)ReadModules), sizeof(uint8_t), "ReadModules action", return false);
 
   size_t len = 0;
-  safe_read(read_size_t(fd, &len), "modules count", return false);
+  safe_read(read_size_t(fd, &len), sizeof(len), "modules count", return false);
 
-  modules->modules = malloc(len * sizeof(char *));
+  if (len == 0) {
+    close(fd);
+
+    return true;
+  }
+
+  if (len > SIZE_MAX / sizeof(char *)) {
+    LOGE("Invalid modules count: %zu", len);
+    close(fd);
+
+    return false;
+  }
+
+  modules->modules = calloc(len, sizeof(char *));
   if (!modules->modules) {
     PLOGE("allocating modules name memory");
 
@@ -273,11 +302,11 @@ int rezygiskd_connect_companion(size_t index) {
   int fd = rezygiskd_connect(1);
   if (fd == -1) return -1;
 
-  safe_write(write_uint8_t(fd, (uint8_t)RequestCompanionSocket), "RequestCompanionSocket action", return -1);
-  safe_write(write_size_t(fd, index), "companion index", return -1);
+  safe_write(write_uint8_t(fd, (uint8_t)RequestCompanionSocket), sizeof(uint8_t), "RequestCompanionSocket action", return -1);
+  safe_write(write_size_t(fd, index), sizeof(index), "companion index", return -1);
 
   uint8_t res = 0;
-  safe_read(read_uint8_t(fd, &res), "companion socket result", return -1);
+  safe_read(read_uint8_t(fd, &res), sizeof(res), "companion socket result", return -1);
 
   if (res == 1) return fd;
   else {
@@ -291,8 +320,8 @@ int rezygiskd_get_module_dir(size_t index) {
   int fd = rezygiskd_connect(1);
   if (fd == -1) return -1;
 
-  safe_write(write_uint8_t(fd, (uint8_t)GetModuleDir), "GetModuleDir action", return -1);
-  safe_write(write_size_t(fd, index), "module index", return -1);
+  safe_write(write_uint8_t(fd, (uint8_t)GetModuleDir), sizeof(uint8_t), "GetModuleDir action", return -1);
+  safe_write(write_size_t(fd, index), sizeof(index), "module index", return -1);
 
   int dirfd = read_fd(fd);
 
@@ -305,7 +334,7 @@ void rezygiskd_zygote_restart() {
   int fd = rezygiskd_connect(1);
   if (fd == -1) return;
 
-  safe_write(write_uint8_t(fd, (uint8_t)ZygoteRestart), "ZygoteRestart action", return);
+  safe_write(write_uint8_t(fd, (uint8_t)ZygoteRestart), sizeof(uint8_t), "ZygoteRestart action", return);
 
   close(fd);
 }
@@ -314,15 +343,15 @@ bool rezygiskd_update_mns(enum mount_namespace_state nms_state, char *buf, size_
   int fd = rezygiskd_connect(1);
   if (fd == -1) return false;
 
-  safe_write(write_uint8_t(fd, (uint8_t)UpdateMountNamespace), "UpdateMountNamespace action", return false);
-  safe_write(write_uint32_t(fd, (uint32_t)getpid()), "pid", return false);
-  safe_write(write_uint8_t(fd, (uint8_t)nms_state), "mount namespace state", return false);
+  safe_write(write_uint8_t(fd, (uint8_t)UpdateMountNamespace), sizeof(uint8_t), "UpdateMountNamespace action", return false);
+  safe_write(write_uint32_t(fd, (uint32_t)getpid()), sizeof(uint32_t), "pid", return false);
+  safe_write(write_uint8_t(fd, (uint8_t)nms_state), sizeof(uint8_t), "mount namespace state", return false);
 
   uint32_t target_pid = 0;
-  safe_read(read_uint32_t(fd, &target_pid), "target pid", return false);
+  safe_read(read_uint32_t(fd, &target_pid), sizeof(target_pid), "target pid", return false);
 
   uint32_t target_fd = 0;
-  safe_read(read_uint32_t(fd, &target_fd), "target fd", return false);
+  safe_read(read_uint32_t(fd, &target_fd), sizeof(target_fd), "target fd", return false);
 
   if (target_fd == 0) {
     LOGE("Failed to get target fd");
@@ -332,9 +361,12 @@ bool rezygiskd_update_mns(enum mount_namespace_state nms_state, char *buf, size_
     return false;
   }
 
-  snprintf(buf, buf_size, "/proc/%u/fd/%u", target_pid, target_fd);
-
+  int n = snprintf(buf, buf_size, "/proc/%u/fd/%u", target_pid, target_fd);
   close(fd);
+  if (n < 0 || (size_t)n >= buf_size) {
+    LOGE("Mount namespace path buffer too small");
+    return false;
+  }
 
   return true;
 }
@@ -343,11 +375,11 @@ bool rezygiskd_remove_module(size_t index) {
   int fd = rezygiskd_connect(1);
   if (fd == -1) return false;
 
-  safe_write(write_uint8_t(fd, (uint8_t)RemoveModule), "RemoveModule action", return false);
-  safe_write(write_size_t(fd, index), "module index", return false);
+  safe_write(write_uint8_t(fd, (uint8_t)RemoveModule), sizeof(uint8_t), "RemoveModule action", return false);
+  safe_write(write_size_t(fd, index), sizeof(index), "module index", return false);
 
   uint8_t res = 0;
-  safe_read(read_uint8_t(fd, &res), "remove module result", return false);
+  safe_read(read_uint8_t(fd, &res), sizeof(res), "remove module result", return false);
 
   close(fd);
 
